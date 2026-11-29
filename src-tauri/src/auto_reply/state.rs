@@ -2,7 +2,7 @@ use super::models::{AutoReplySettings, MsgSource, ReplyHistory};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 const REPLIED_SET_FILE: &str = "replied_set.json";
 const REPLIED_SET_MAX: usize = 10000;
@@ -12,6 +12,7 @@ const LIKED_SET_FILE: &str = "liked_set.json";
 pub struct AutoReplyState {
     settings: Arc<RwLock<AutoReplySettings>>,
     replied_set: Arc<RwLock<HashSet<String>>>,
+    reply_claims: Arc<Mutex<HashSet<String>>>,
     liked_set: Arc<RwLock<HashSet<String>>>,
     data_dir: PathBuf,
 }
@@ -36,6 +37,7 @@ impl AutoReplyState {
         Ok(Self {
             settings: Arc::new(RwLock::new(AutoReplySettings::default())),
             replied_set: Arc::new(RwLock::new(HashSet::new())),
+            reply_claims: Arc::new(Mutex::new(HashSet::new())),
             liked_set: Arc::new(RwLock::new(HashSet::new())),
             data_dir,
         })
@@ -187,6 +189,23 @@ impl AutoReplyState {
         set.contains(key)
     }
 
+    /// 为一次回复请求占用消息，防止快速通道和完整通道同时提交同一条评论。
+    pub async fn try_claim_reply(&self, key: &str) -> bool {
+        let mut claims = self.reply_claims.lock().await;
+        if claims.contains(key) {
+            return false;
+        }
+        if self.replied_set.read().await.contains(key) {
+            return false;
+        }
+        claims.insert(key.to_string());
+        true
+    }
+
+    /// 释放回复请求占用。失败或完成后都必须释放，后续轮询才能再次判断。
+    pub async fn release_reply_claim(&self, key: &str) {
+        self.reply_claims.lock().await.remove(key);
+    }
     /// 批量标记为已回复，仅在集合实际变化时写入磁盘。
     pub async fn mark_replied_many(&self, keys: Vec<String>) {
         let mut changed = false;
@@ -370,4 +389,31 @@ pub async fn init_global_state() {
 /// \u{83b7}\u{53d6}\u{5168}\u{5c40}\u{72b6}\u{6001}\u{7ba1}\u{7406}\u{5668}
 pub fn get_global_state() -> &'static Arc<AutoReplyState> {
     GLOBAL_STATE.get().expect("\u{5168}\u{5c40}\u{72b6}\u{6001}\u{672a}\u{521d}\u{59cb}\u{5316}\u{ff0c}\u{8bf7}\u{5148}\u{8c03}\u{7528} init_global_state()")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn reply_claims_are_exclusive_and_released() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("biliassist-state-{suffix}"));
+        let state = AutoReplyState::new_for_test(data_dir.clone()).unwrap();
+
+        assert!(state.try_claim_reply("event-key").await);
+        assert!(!state.try_claim_reply("event-key").await);
+        state.release_reply_claim("event-key").await;
+        assert!(state.try_claim_reply("event-key").await);
+        state.release_reply_claim("event-key").await;
+
+        state.mark_replied_many(vec!["event-key".to_string()]).await;
+        assert!(!state.try_claim_reply("event-key").await);
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
 }

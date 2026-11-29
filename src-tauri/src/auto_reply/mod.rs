@@ -41,58 +41,53 @@ impl AutoReplyService {
 
     pub async fn start(&self) {
         log::info!("自动回复服务启动");
-        // 快速通道：只抓每个评论目标的最新一页，让新评论在几秒内得到回复。
-        // 完整通道：仍按用户设置的间隔补扫历史评论，并处理私信、关注等渠道。
-        let mut next_fast = Instant::now();
-        let mut next_full = Instant::now();
+        let fast_loop = self.run_loop(ScanMode::Newest);
+        let full_loop = self.run_loop(ScanMode::Full);
+        tokio::join!(fast_loop, full_loop);
+    }
+
+    /// 独立调度一条扫描通道，避免完整补扫阻塞快速通道。
+    async fn run_loop(&self, mode: ScanMode) {
+        let mut next_poll = Instant::now();
 
         loop {
-            tokio::time::sleep_until(next_fast.min(next_full)).await;
-            let tick_started_at = Instant::now();
+            tokio::time::sleep_until(next_poll).await;
+            let poll_started_at = Instant::now();
             let state = get_global_state();
             let settings = state.get_settings().await;
-
-            let fast_due = tick_started_at >= next_fast;
-            let full_due = tick_started_at >= next_full;
 
             let replies_enabled = settings.enabled && settings.any_enabled();
             let likes_enabled = MsgSource::COMMENT_SOURCES
                 .iter()
                 .any(|source| settings.likes_enabled_for_source(*source));
             if !replies_enabled && !likes_enabled {
-                let idle = Instant::now() + Duration::from_secs(DISABLED_POLL_INTERVAL_SECS);
-                next_fast = idle;
-                next_full = idle;
-                continue;
-            }
-
-            // 先推进时间表：即使本轮因账号不可用而空转，快速通道也会继续按节奏重试。
-            if fast_due {
-                next_fast = schedule_next_poll(
-                    tick_started_at,
-                    settings.fast_interval_secs(),
+                next_poll = schedule_next_poll(
+                    poll_started_at,
+                    DISABLED_POLL_INTERVAL_SECS,
                     Instant::now(),
                 );
-            }
-            if full_due {
-                next_full = schedule_next_poll(tick_started_at, settings.interval, Instant::now());
+                continue;
             }
 
             let account = match crate::storage::get_active_account().await {
                 Some(acc) => acc,
                 None => {
-                    // 快速通道每几秒都会重试，只有完整通道才需要提醒。
-                    if full_due {
+                    if mode == ScanMode::Full {
                         log::warn!("没有激活的账号");
                     }
+                    next_poll = schedule_next_poll(
+                        poll_started_at,
+                        DISABLED_POLL_INTERVAL_SECS,
+                        Instant::now(),
+                    );
                     continue;
                 }
             };
 
-            let has_sessdata = account.cookie.contains("SESSDATA=");
-            let has_bili_jct = account.cookie.contains("bili_jct=");
-            let has_dede = account.cookie.contains("DedeUserID=");
-            if full_due {
+            if mode == ScanMode::Full {
+                let has_sessdata = account.cookie.contains("SESSDATA=");
+                let has_bili_jct = account.cookie.contains("bili_jct=");
+                let has_dede = account.cookie.contains("DedeUserID=");
                 log::info!(
                     "账号 cookie 诊断: len={}, SESSDATA={}, bili_jct={}, DedeUserID={}",
                     account.cookie.len(),
@@ -102,23 +97,61 @@ impl AutoReplyService {
                 );
             }
 
-            if !has_sessdata || !has_bili_jct {
-                if full_due {
+            if !account.cookie.contains("SESSDATA=") || !account.cookie.contains("bili_jct=") {
+                if mode == ScanMode::Full {
                     log::error!(
                         "cookie 不完整（缺少 SESSDATA 或 bili_jct），请删除账号重新扫码登录"
                     );
                 }
+                next_poll = schedule_next_poll(
+                    poll_started_at,
+                    DISABLED_POLL_INTERVAL_SECS,
+                    Instant::now(),
+                );
                 continue;
             }
 
-            if fast_due {
-                self.run_pass(&account, state, &settings, ScanMode::Newest)
-                    .await;
+            self.run_pass(&account, state, &settings, mode).await;
+            let interval = match mode {
+                ScanMode::Newest => settings.fast_interval_secs(),
+                ScanMode::Full => settings.interval,
+            };
+            next_poll = schedule_next_poll(poll_started_at, interval, Instant::now());
+        }
+    }
+
+    async fn run_reply_handler(
+        &self,
+        account: &crate::bilibili::UserInfo,
+        state: &AutoReplyState,
+        mode: ScanMode,
+        source: MsgSource,
+    ) {
+        let Some(handler) = self.registry.get_handler(&source) else {
+            return;
+        };
+        match handler.handle_in(account, state, mode).await {
+            Ok(result) => {
+                if result.success_count > 0
+                    || result.error_count > 0
+                    || result.like_success_count > 0
+                    || result.like_error_count > 0
+                {
+                    log::info!(
+                        "{}({}) 处理完成: 成功={}, 失败={}, 点赞成功={}, 点赞失败={}",
+                        handler.name(),
+                        mode.label(),
+                        result.success_count,
+                        result.error_count,
+                        result.like_success_count,
+                        result.like_error_count
+                    );
+                }
+                if result.stopped_by_rate_limit {
+                    log::warn!("{}触发风控限制，停止处理", handler.name());
+                }
             }
-            if full_due {
-                self.run_pass(&account, state, &settings, ScanMode::Full)
-                    .await;
-            }
+            Err(error) => log::error!("{}处理失败: {}", handler.name(), error),
         }
     }
 
@@ -134,35 +167,24 @@ impl AutoReplyService {
         mode: ScanMode,
     ) {
         if settings.enabled {
-            for source in settings.enabled_sources() {
-                if !mode.includes(source) {
-                    continue;
-                }
-                let Some(handler) = self.registry.get_handler(&source) else {
-                    continue;
-                };
-                match handler.handle_in(account, state, mode).await {
-                    Ok(result) => {
-                        if result.success_count > 0
-                            || result.error_count > 0
-                            || result.like_success_count > 0
-                            || result.like_error_count > 0
-                        {
-                            log::info!(
-                                "{}({}) 处理完成: 成功={}, 失败={}, 点赞成功={}, 点赞失败={}",
-                                handler.name(),
-                                mode.label(),
-                                result.success_count,
-                                result.error_count,
-                                result.like_success_count,
-                                result.like_error_count
-                            );
-                        }
-                        if result.stopped_by_rate_limit {
-                            log::warn!("{}触发风控限制，停止处理", handler.name());
-                        }
+            let sources = settings.enabled_sources();
+            if mode == ScanMode::Newest {
+                let comment = async {
+                    if sources.contains(&MsgSource::Comment) {
+                        self.run_reply_handler(account, state, mode, MsgSource::Comment)
+                            .await;
                     }
-                    Err(e) => log::error!("{}处理失败: {}", handler.name(), e),
+                };
+                let dynamic = async {
+                    if sources.contains(&MsgSource::Dynamic) {
+                        self.run_reply_handler(account, state, mode, MsgSource::Dynamic)
+                            .await;
+                    }
+                };
+                tokio::join!(comment, dynamic);
+            } else {
+                for source in sources {
+                    self.run_reply_handler(account, state, mode, source).await;
                 }
             }
         }
@@ -199,7 +221,7 @@ impl AutoReplyService {
                             log::warn!("{}点赞触发风控限制，停止处理", handler.name());
                         }
                     }
-                    Err(e) => log::error!("{}点赞处理失败: {}", handler.name(), e),
+                    Err(error) => log::error!("{}点赞处理失败: {}", handler.name(), error),
                 }
             }
         }

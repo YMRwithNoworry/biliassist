@@ -3,7 +3,8 @@ use super::cloud;
 use super::platform;
 use crate::auto_reply;
 use crate::auto_reply::models::{
-    AutoReplySettings, ChannelReplySettings, MsgSource, ReplyPolicy, TrackedVideoSettings,
+    AutoReplySettings, ChannelReplySettings, MsgSource, ReplyHistory, ReplyPolicy,
+    TrackedVideoSettings,
 };
 use crate::bilibili;
 use crate::runtime;
@@ -46,6 +47,13 @@ enum Page {
     Sponsor,
 }
 
+fn recent_reply_history(history: &[ReplyHistory], source: MsgSource) -> Vec<&ReplyHistory> {
+    history
+        .iter()
+        .filter(|item| item.source == source)
+        .take(20)
+        .collect()
+}
 impl Page {
     fn title(self) -> &'static str {
         match self {
@@ -1575,14 +1583,7 @@ impl AppView {
         let theme = cx.theme().clone();
         let source = self.current_source();
         let channel = self.settings.channel(source);
-        let history = self
-            .settings
-            .history
-            .iter()
-            .rev()
-            .filter(|item| item.source == source)
-            .take(20)
-            .collect::<Vec<_>>();
+        let history = recent_reply_history(&self.settings.history, source);
 
         v_flex()
             .w_full()
@@ -1944,5 +1945,39 @@ impl Render for AppView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_history_keeps_the_newest_items_first() {
+        let history = (0..30)
+            .map(|index| ReplyHistory {
+                user: format!("user-{index}"),
+                time: format!("time-{index}"),
+                message: format!("message-{index}"),
+                source: if index % 3 == 0 {
+                    MsgSource::Dynamic
+                } else {
+                    MsgSource::Comment
+                },
+            })
+            .collect::<Vec<_>>();
+
+        let recent = recent_reply_history(&history, MsgSource::Comment);
+        let expected = (0..30)
+            .filter(|index| index % 3 != 0)
+            .take(20)
+            .map(|index| format!("user-{index}"))
+            .collect::<Vec<_>>();
+        let actual = recent
+            .iter()
+            .map(|item| item.user.clone())
+            .collect::<Vec<_>>();
+
+        assert_eq!(expected, actual);
     }
 }

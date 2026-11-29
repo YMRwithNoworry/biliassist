@@ -354,14 +354,18 @@ pub trait MessageHandler: Send + Sync {
         }
 
         let reply_text = format_message(&channel.message, &message.user_name);
+        if !state.try_claim_reply(&event_key).await {
+            return MessageOutcome::skipped();
+        }
 
         match self.send_reply(account, &message, &reply_text).await {
             Ok(_) => {
-                let mut keys = vec![event_key];
+                let mut keys = vec![event_key.clone()];
                 if channel.reply_policy == ReplyPolicy::OncePerUser {
                     keys.push(user_key);
                 }
                 state.mark_replied_many(keys).await;
+                state.release_reply_claim(&event_key).await;
                 state
                     .add_history(message.user_name.clone(), reply_text, source)
                     .await;
@@ -375,6 +379,7 @@ pub trait MessageHandler: Send + Sync {
                 }
             }
             Err(e) => {
+                state.release_reply_claim(&event_key).await;
                 log::error!("{}回复失败: {}", self.name(), e);
                 result.error_count += 1;
 
