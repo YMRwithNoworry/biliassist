@@ -2080,12 +2080,12 @@ impl AppView {
             )
             .child(
                 div()
-                    .size(px(284.))
+                    .flex_shrink_0()
                     .p_3()
                     .border_1()
                     .border_color(theme.border)
                     .rounded(cx.theme().radius(Radius::Lg))
-                    .child(img(image).size_full()),
+                    .child(img(image).w(px(256.))),
             )
             .child(
                 Button::new("open-project", "查看项目")
