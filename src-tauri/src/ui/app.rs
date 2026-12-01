@@ -10,23 +10,55 @@ use crate::bilibili;
 use crate::runtime;
 use crate::storage::{self, Account};
 use base64::Engine as _;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants},
-    h_flex,
-    input::{Input, InputState, NumberInput, Textarea, TextareaState},
-    scroll::ScrollableElement,
-    switch::Switch,
-    tab::{Tab, TabBar},
-    v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+use ely_core::{
+    buttons::{Button, ButtonVariant, IconButton},
+    data_display::{Badge, Tone},
+    feedback::Alert,
+    forms::{Choice, Input, PasswordInput, Switch, TextInput},
+    layout::ScrollArea,
+    motion::{self, Entrance, Spinner, Transition},
+    navigation::{NavItem, Tabs},
+    primitives::{FocusScope, Icon, IconName, Severity},
+    theme::{ActiveTheme, ControlSize, Elevation, IconSize, Radius},
 };
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{
-    div, img, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Image,
-    ImageFormat, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, img, linear_color_stop, linear_gradient, px, AnyElement, App, AppContext, Context, Div,
+    Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat, IntoElement, ParentElement,
+    Render, ScrollHandle, Styled, Window,
 };
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+
+fn h_flex() -> Div {
+    div().flex().items_center()
+}
+
+fn v_flex() -> Div {
+    div().flex().flex_col()
+}
+
+fn card(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.surface)
+        .rounded(theme.radius(Radius::Lg))
+        .p_5()
+}
+
+fn brand_mark(cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    h_flex()
+        .size_11()
+        .flex_shrink_0()
+        .justify_center()
+        .rounded_xl()
+        .bg(colors.accent)
+        .child(Icon::new(IconName::Monitor).color(colors.on_accent))
+}
 
 #[derive(Clone)]
 pub struct Bootstrap {
@@ -68,22 +100,26 @@ impl Page {
 }
 
 struct TrackedVideoEditor {
-    bvid: Entity<InputState>,
-    message: Entity<TextareaState>,
+    bvid: Entity<TextInput>,
+    message: Entity<TextInput>,
 }
 
 impl TrackedVideoEditor {
     fn new(video: &TrackedVideoSettings, window: &mut Window, cx: &mut Context<AppView>) -> Self {
         let bvid = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("例如 BV1xx411c7mD")
-                .default_value(video.bvid.clone())
+            let mut input = TextInput::new(window, cx)
+                .label("视频 BV 号")
+                .placeholder("例如 BV1xx411c7mD");
+            input.set_text(video.bvid.clone(), cx);
+            input
         });
         let message = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .placeholder("输入该视频的独立回复内容")
-                .default_value(video.reply.message.clone())
+            let mut input = TextInput::new(window, cx)
+                .multi_line(3, 5)
+                .label("独立回复内容")
+                .placeholder("输入该视频的独立回复内容");
+            input.set_text(video.reply.message.clone(), cx);
+            input
         });
         Self { bvid, message }
     }
@@ -91,6 +127,7 @@ impl TrackedVideoEditor {
 
 pub struct AppView {
     focus_handle: FocusHandle,
+    page_scroll: ScrollHandle,
     page: Page,
     accounts: Vec<Account>,
     settings: AutoReplySettings,
@@ -104,38 +141,56 @@ pub struct AppView {
     notice: Option<(String, bool)>,
     qr_image: Option<Arc<Image>>,
     qr_status: String,
-    license_input: Entity<InputState>,
-    email_input: Entity<InputState>,
-    password_input: Entity<InputState>,
-    otp_input: Entity<InputState>,
-    interval_input: Entity<InputState>,
-    channel_messages: [Entity<TextareaState>; 4],
+    license_input: Entity<TextInput>,
+    email_input: Entity<TextInput>,
+    password_input: Entity<TextInput>,
+    otp_input: Entity<TextInput>,
+    interval_input: Entity<TextInput>,
+    channel_messages: [Entity<TextInput>; 4],
     tracked_editors: Vec<TrackedVideoEditor>,
 }
 
 impl AppView {
     pub fn new(bootstrap: Bootstrap, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let license_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入 Plus 激活码"));
-        let email_input = cx.new(|cx| InputState::new(window, cx).placeholder("邮箱地址"));
-        let password_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
-        let otp_input = cx.new(|cx| InputState::new(window, cx).placeholder("邮件验证码"));
+        let license_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("Plus 激活码")
+                .placeholder("输入 Plus 激活码")
+        });
+        let email_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("邮箱地址")
+                .placeholder("邮箱地址")
+        });
+        let password_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("密码")
+                .placeholder("密码")
+                .masked()
+        });
+        let otp_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("邮件验证码")
+                .placeholder("邮件验证码")
+        });
         let interval_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            let mut input = TextInput::new(window, cx)
+                .label("完整检查间隔（秒）")
                 .placeholder("检查间隔")
-                .default_value(bootstrap.settings.interval.to_string())
-                .min(1.)
-                .max(3600.)
+                .filter(|ch| ch.is_ascii_digit());
+            input.set_text(bootstrap.settings.interval.to_string(), cx);
+            input
         });
         let channel_messages = std::array::from_fn(|index| {
             let source = Self::source_for_index(index);
             let value = bootstrap.settings.channel(source).message.clone();
             cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .rows(4)
-                    .placeholder("输入自动回复内容")
-                    .default_value(value)
+                let mut input = TextInput::new(window, cx)
+                    .multi_line(4, 7)
+                    .label("默认回复内容")
+                    .placeholder("输入自动回复内容");
+                input.set_text(value, cx);
+                input
             })
         });
         let tracked_editors = bootstrap
@@ -147,6 +202,7 @@ impl AppView {
 
         let view = Self {
             focus_handle: cx.focus_handle(),
+            page_scroll: ScrollHandle::new(),
             page: if bootstrap.auth.is_some() {
                 Page::Dashboard
             } else {
@@ -215,6 +271,7 @@ impl AppView {
     }
 
     fn navigate(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
+        let previous_page = self.page;
         if page == Page::AutoReply && !self.licensed {
             self.notice = Some(("自动回复需要先激活 Plus".into(), true));
             self.page = Page::Dashboard;
@@ -222,11 +279,14 @@ impl AppView {
             self.page = page;
             self.notice = None;
         }
+        if previous_page != self.page {
+            self.page_scroll.set_offset(gpui::Point::default());
+        }
         cx.notify();
     }
 
     fn activate_license(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let key = self.license_input.read(cx).value().to_string();
+        let key = self.license_input.read(cx).committed().to_string();
         match platform::activate_license(&key) {
             Ok(()) => {
                 self.licensed = true;
@@ -271,8 +331,8 @@ impl AppView {
     }
 
     fn sign_in_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let email = self.email_input.read(cx).value().to_string();
-        let password = self.password_input.read(cx).value().to_string();
+        let email = self.email_input.read(cx).committed().to_string();
+        let password = self.password_input.read(cx).committed().to_string();
         self.spawn_backend(
             auth::sign_in_password(email, password),
             window,
@@ -285,7 +345,7 @@ impl AppView {
     }
 
     fn send_otp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let email = self.email_input.read(cx).value().to_string();
+        let email = self.email_input.read(cx).committed().to_string();
         self.spawn_backend(
             auth::send_otp(email),
             window,
@@ -301,8 +361,8 @@ impl AppView {
     }
 
     fn verify_otp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let email = self.email_input.read(cx).value().to_string();
-        let token = self.otp_input.read(cx).value().to_string();
+        let email = self.email_input.read(cx).committed().to_string();
+        let token = self.otp_input.read(cx).committed().to_string();
         self.spawn_backend(
             auth::verify_otp(email, token),
             window,
@@ -404,6 +464,7 @@ impl AppView {
     }
 
     fn start_qr_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.qr_image = None;
         self.qr_status = "正在生成二维码".into();
         self.spawn_backend(
             bilibili::get_qr_code(),
@@ -506,7 +567,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.interval_input.update(cx, |input, cx| {
-            input.set_value(settings.interval.to_string(), window, cx)
+            input.set_text(settings.interval.to_string(), cx)
         });
         let messages = [
             settings.channels.comment.reply.message.clone(),
@@ -515,7 +576,7 @@ impl AppView {
             settings.channels.follow.message.clone(),
         ];
         for (input, message) in self.channel_messages.iter().zip(messages) {
-            input.update(cx, |input, cx| input.set_value(message, window, cx));
+            input.update(cx, |input, cx| input.set_text(message, cx));
         }
         self.tracked_editors = settings
             .tracked_videos
@@ -595,19 +656,19 @@ impl AppView {
         let interval = self
             .interval_input
             .read(cx)
-            .value()
+            .committed()
             .parse::<u64>()
             .unwrap_or(60)
             .clamp(1, 3600);
         self.settings.interval = interval;
         self.settings.channels.comment.reply.message =
-            self.channel_messages[0].read(cx).value().to_string();
+            self.channel_messages[0].read(cx).committed().to_string();
         self.settings.channels.dynamic.reply.message =
-            self.channel_messages[1].read(cx).value().to_string();
+            self.channel_messages[1].read(cx).committed().to_string();
         self.settings.channels.direct_message.message =
-            self.channel_messages[2].read(cx).value().to_string();
+            self.channel_messages[2].read(cx).committed().to_string();
         self.settings.channels.follow.message =
-            self.channel_messages[3].read(cx).value().to_string();
+            self.channel_messages[3].read(cx).committed().to_string();
 
         for (video, editor) in self
             .settings
@@ -615,8 +676,8 @@ impl AppView {
             .iter_mut()
             .zip(self.tracked_editors.iter())
         {
-            video.bvid = editor.bvid.read(cx).value().to_string();
-            video.reply.message = editor.message.read(cx).value().to_string();
+            video.bvid = editor.bvid.read(cx).committed().to_string();
+            video.reply.message = editor.message.read(cx).committed().to_string();
         }
     }
 
@@ -678,149 +739,182 @@ impl AppView {
     }
 
     fn render_auth(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+        let theme = cx.theme().colors.clone();
+        h_flex()
+            .w_full()
+            .max_w(px(920.))
+            .items_stretch()
+            .gap_6()
             .child(
                 v_flex()
-                    .w(px(420.))
-                    .gap_5()
+                    .min_w_0()
+                    .flex_1()
+                    .justify_between()
+                    .p_8()
+                    .gap_12()
+                    .rounded(cx.theme().radius(Radius::Lg))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(linear_gradient(
+                        145.,
+                        linear_color_stop(theme.overlay, 0.),
+                        linear_color_stop(theme.bg, 1.),
+                    ))
+                    .child(brand_mark(cx))
                     .child(
                         v_flex()
-                            .items_center()
                             .gap_3()
                             .child(
                                 div()
-                                    .size_12()
-                                    .rounded(theme.radius)
-                                    .bg(theme.primary)
-                                    .text_color(theme.primary_foreground)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xl()
-                                    .font_medium()
-                                    .child("B"),
+                                    .text_size(px(40.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("BiliAssist"),
                             )
-                            .child(div().text_2xl().font_medium().child("BiliAssist"))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("登录后管理哔哩哔哩账号与自动回复"),
+                                    .text_lg()
+                                    .text_color(theme.fg_muted)
+                                    .child("哔哩哔哩账号与自动回复管理"),
                             ),
                     )
                     .child(
                         v_flex()
-                            .gap_4()
-                            .p_6()
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(theme.radius)
-                            .bg(theme.secondary)
-                            .when_some(self.render_notice(cx), |form, notice| form.child(notice))
+                            .gap_3()
+                            .text_sm()
+                            .text_color(theme.fg_muted)
+                            .children(
+                                [
+                                    (IconName::Users, "扫码添加和切换账号"),
+                                    (IconName::Bot, "管理评论、私信和关注回复"),
+                                ]
+                                .map(|(icon, text)| {
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(icon).size(IconSize::Sm).color(theme.accent),
+                                        )
+                                        .child(text)
+                                }),
+                            ),
+                    ),
+            )
+            .child(
+                card(cx)
+                    .w(px(390.))
+                    .flex_shrink_0()
+                    .gap_4()
+                    .p_6()
+                    .shadow(cx.theme().elevation(Elevation::Raised))
+                    .child(
+                        h_flex()
+                            .justify_between()
                             .child(
-                                v_flex()
-                                    .gap_2()
-                                    .child(div().text_sm().font_medium().child("邮箱地址"))
-                                    .child(Input::new(&self.email_input).w_full()),
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("登录 BiliAssist"),
                             )
+                            .when(self.busy, |row| {
+                                row.child(Spinner::new("auth-working").size(IconSize::Sm))
+                            }),
+                    )
+                    .child(self.render_notice())
+                    .child(
+                        v_flex()
+                            .gap_2()
                             .child(
-                                v_flex()
-                                    .gap_2()
-                                    .child(div().text_sm().font_medium().child("密码"))
-                                    .child(Input::new(&self.password_input).w_full()),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("邮箱地址"),
                             )
+                            .child(Input::new(&self.email_input)),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_2()
                             .child(
-                                Button::new("password-sign-in")
-                                    .primary()
-                                    .w_full()
-                                    .label(if self.busy {
-                                        "登录中"
-                                    } else {
-                                        "密码登录"
-                                    })
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.sign_in_password(window, cx)
-                                    })),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("密码"),
                             )
+                            .child(PasswordInput::new(&self.password_input)),
+                    )
+                    .child(
+                        Button::new("password-sign-in", "密码登录")
+                            .primary()
+                            .full_width()
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.sign_in_password(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(div().h_px().flex_1().bg(theme.border))
                             .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.fg_muted)
+                                    .child("邮件验证码"),
+                            )
+                            .child(div().h_px().flex_1().bg(theme.border)),
+                    )
+                    .when(!self.otp_sent, |form| {
+                        form.child(
+                            Button::new("send-otp", "发送验证码")
+                                .variant(ButtonVariant::Outline)
+                                .full_width()
+                                .icon(IconName::Inbox)
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.send_otp(window, cx)),
+                                ),
+                        )
+                    })
+                    .when(self.otp_sent, |form| {
+                        form.child(
+                            v_flex().gap_3().child(Input::new(&self.otp_input)).child(
                                 h_flex()
                                     .w_full()
                                     .gap_3()
-                                    .child(div().h_px().flex_1().bg(theme.border))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("邮件验证码"),
-                                    )
-                                    .child(div().h_px().flex_1().bg(theme.border)),
-                            )
-                            .when(!self.otp_sent, |form| {
-                                form.child(
-                                    Button::new("send-otp")
-                                        .outline()
-                                        .w_full()
-                                        .icon(IconName::Inbox)
-                                        .label("发送验证码")
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.send_otp(window, cx)
-                                        })),
-                                )
-                            })
-                            .when(self.otp_sent, |form| {
-                                form.child(
-                                    v_flex()
-                                        .gap_3()
-                                        .child(Input::new(&self.otp_input).w_full())
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_3()
-                                                .child(
-                                                    Button::new("verify-otp")
-                                                        .primary()
-                                                        .flex_1()
-                                                        .label("验证并登录")
-                                                        .disabled(self.busy)
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.verify_otp(window, cx)
-                                                            },
-                                                        )),
-                                                )
-                                                .child(
-                                                    Button::new("resend-otp")
-                                                        .outline()
-                                                        .label("重新发送")
-                                                        .disabled(self.busy)
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.send_otp(window, cx)
-                                                            },
-                                                        )),
-                                                ),
+                                        div().flex_1().min_w_0().child(
+                                            Button::new("verify-otp", "验证并登录")
+                                                .primary()
+                                                .full_width()
+                                                .disabled(self.busy)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.verify_otp(window, cx)
+                                                })),
                                         ),
-                                )
-                            }),
-                    ),
+                                    )
+                                    .child(
+                                        Button::new("resend-otp", "重新发送")
+                                            .variant(ButtonVariant::Outline)
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_otp(window, cx)
+                                            })),
+                                    ),
+                            ),
+                        )
+                    }),
             )
             .into_any_element()
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         let items = [
-            (Page::Dashboard, "概览", IconName::GalleryVerticalEnd),
-            (Page::Login, "扫码登录", IconName::SquareTerminal),
-            (Page::Accounts, "账号管理", IconName::CircleUser),
+            (Page::Dashboard, "概览", IconName::LayoutDashboard),
+            (Page::Login, "扫码登录", IconName::LogIn),
+            (Page::Accounts, "账号管理", IconName::Users),
             (Page::AutoReply, "自动回复", IconName::Bot),
             (Page::Sponsor, "支持项目", IconName::Heart),
         ];
@@ -831,55 +925,33 @@ impl AppView {
             .unwrap_or_default();
 
         v_flex()
-            .w_64()
+            .w(px(218.))
+            .flex_shrink_0()
             .h_full()
             .p_4()
             .gap_2()
             .border_r_1()
             .border_color(theme.border)
-            .bg(theme.sidebar)
+            .bg(theme.sunken)
             .child(
-                h_flex()
-                    .gap_3()
-                    .px_2()
-                    .py_3()
-                    .child(
-                        div()
-                            .size_9()
-                            .rounded(theme.radius)
-                            .bg(theme.primary)
-                            .text_color(theme.primary_foreground)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_medium()
-                            .child("B"),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .child(div().font_medium().child("BiliAssist"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("GPUI 原生桌面版"),
-                            ),
-                    ),
+                h_flex().gap_3().px_2().py_3().child(brand_mark(cx)).child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("BiliAssist"),
+                ),
             )
             .child(div().h_3())
             .children(items.into_iter().map(|(page, label, icon)| {
                 let active = self.page == page;
-                Button::new(format!("nav-{label}"))
-                    .ghost()
-                    .w_full()
-                    .justify_start()
-                    .icon(icon)
-                    .label(label)
-                    .when(active, |button| button.bg(theme.sidebar_accent))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)),
-                    )
+                NavItem::new(format!("nav-{label}"), icon, label)
+                    .active(active)
+                    .on_click({
+                        let listener = cx.listener(move |this, _, window, cx| {
+                            this.navigate(page, window, cx);
+                        });
+                        move |window, cx| listener(&(), window, cx)
+                    })
             }))
             .child(div().flex_1())
             .child(
@@ -896,23 +968,19 @@ impl AppView {
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_medium()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_ellipsis()
                                     .child(auth_email),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} · v{}",
-                                    if self.licensed { "Plus" } else { "Basic" },
-                                    env!("CARGO_PKG_VERSION")
-                                ),
-                            )),
+                            .child(div().text_xs().text_color(theme.fg_muted).child(format!(
+                                "{} · v{}",
+                                if self.licensed { "Plus" } else { "Basic" },
+                                env!("CARGO_PKG_VERSION")
+                            ))),
                     )
                     .child(
-                        Button::new("sign-out")
-                            .ghost()
-                            .flex_shrink_0()
-                            .icon(IconName::Close)
+                        IconButton::new("sign-out", IconName::LogOut)
+                            .variant(ButtonVariant::Ghost)
                             .tooltip("退出登录")
                             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx))),
                     ),
@@ -921,15 +989,17 @@ impl AppView {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         let active = self.accounts.iter().find(|account| account.active);
         h_flex()
             .w_full()
             .min_w_0()
-            .min_h_16()
+            .min_h(px(84.))
+            .flex_shrink_0()
             .px_7()
             .gap_5()
             .justify_between()
+            .bg(theme.bg)
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -937,21 +1007,22 @@ impl AppView {
                     .min_w_0()
                     .flex_1()
                     .gap_1()
-                    .child(div().text_xl().font_medium().child(self.page.title()))
                     .child(
                         div()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(match self.page {
-                                Page::Auth => "登录后使用本地账号管理功能",
-                                Page::Dashboard => "查看运行状态和常用入口",
-                                Page::Login => "使用哔哩哔哩客户端扫码添加账号",
-                                Page::Accounts => "切换或移除本地加密保存的账号",
-                                Page::AutoReply => "配置评论、动态、私信和关注回复",
-                                Page::Sponsor => "支持项目持续维护",
-                            }),
-                    ),
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.page.title()),
+                    )
+                    .child(div().min_w_0().text_sm().text_color(theme.fg_muted).child(
+                        match self.page {
+                            Page::Auth => "登录后使用本地账号管理功能",
+                            Page::Dashboard => "查看运行状态和常用入口",
+                            Page::Login => "使用哔哩哔哩客户端扫码添加账号",
+                            Page::Accounts => "切换或移除本地加密保存的账号",
+                            Page::AutoReply => "配置评论、动态、私信和关注回复",
+                            Page::Sponsor => "支持项目持续维护",
+                        },
+                    )),
             )
             .child(
                 h_flex()
@@ -961,11 +1032,11 @@ impl AppView {
                         div()
                             .size_8()
                             .rounded_full()
-                            .bg(theme.secondary)
+                            .bg(theme.surface)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(Icon::new(IconName::User).small()),
+                            .child(Icon::new(IconName::User).size(IconSize::Sm)),
                     )
                     .child(
                         v_flex()
@@ -973,16 +1044,20 @@ impl AppView {
                             .max_w_64()
                             .gap_0p5()
                             .child(
-                                div().text_sm().font_medium().text_ellipsis().child(
-                                    active
-                                        .map(|account| account.name.clone())
-                                        .unwrap_or_else(|| "未登录".into()),
-                                ),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_ellipsis()
+                                    .child(
+                                        active
+                                            .map(|account| account.name.clone())
+                                            .unwrap_or_else(|| "未登录".into()),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .text_ellipsis()
                                     .child(
                                         active
@@ -995,69 +1070,45 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (message, is_error) = self.notice.as_ref()?;
-        let theme = cx.theme().clone();
-        Some(
-            h_flex()
-                .w_full()
-                .gap_3()
-                .p_3()
-                .rounded(theme.radius)
-                .bg(if *is_error {
-                    theme.danger.opacity(0.12)
-                } else {
-                    theme.success.opacity(0.12)
-                })
-                .text_color(if *is_error {
-                    theme.danger
-                } else {
-                    theme.success
-                })
-                .child(Icon::new(if *is_error {
-                    IconName::TriangleAlert
-                } else {
-                    IconName::CircleCheck
-                }))
-                .child(div().min_w_0().flex_1().child(message.clone()))
-                .into_any_element(),
-        )
+    fn render_notice(&self) -> Transition {
+        let notice = Transition::new("notice", self.notice.is_some()).entrance(Entrance::Rise);
+        let Some((message, is_error)) = &self.notice else {
+            return notice;
+        };
+        let severity = if *is_error {
+            Severity::Danger
+        } else {
+            Severity::Success
+        };
+        notice.child(Alert::new("notice-message", severity, message.clone()))
     }
 
-    fn metric(
-        &self,
-        label: &str,
-        value: String,
-        detail: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        v_flex()
+    fn metric(icon: IconName, label: &str, value: String, detail: String, cx: &App) -> Div {
+        let colors = &cx.theme().colors;
+        card(cx)
             .min_w_0()
             .flex_1()
             .gap_2()
-            .p_4()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
             .child(
-                div()
+                h_flex()
+                    .gap_2()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(colors.fg_muted)
+                    .child(Icon::new(icon).size(IconSize::Sm).color(colors.accent))
                     .child(label.to_string()),
             )
-            .child(div().text_2xl().font_medium().child(value))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(detail.to_string()),
+                    .text_2xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_ellipsis()
+                    .child(value),
             )
-            .into_any_element()
+            .child(div().text_xs().text_color(colors.fg_muted).child(detail))
     }
 
     fn render_dashboard(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         let active = self.accounts.iter().find(|account| account.active);
         let enabled_channels = self.settings.enabled_sources().len();
 
@@ -1066,40 +1117,45 @@ impl AppView {
             .gap_6()
             .child(
                 h_flex().w_full().gap_4().children([
-                    self.metric(
+                    Self::metric(
+                        IconName::User,
                         "当前账号",
                         active
                             .map(|account| account.name.clone())
                             .unwrap_or_else(|| "未登录".into()),
-                        &format!("共 {} 个本地账号", self.accounts.len()),
+                        format!("共 {} 个本地账号", self.accounts.len()),
                         cx,
                     ),
-                    self.metric(
+                    Self::metric(
+                        IconName::Activity,
                         "自动回复",
                         if self.settings.enabled {
                             "运行中".into()
                         } else {
                             "已暂停".into()
                         },
-                        &format!("{} 个渠道已启用", enabled_channels),
+                        format!("{} 个渠道已启用", enabled_channels),
                         cx,
                     ),
-                    self.metric(
+                    Self::metric(
+                        IconName::History,
                         "回复记录",
                         self.settings.history.len().to_string(),
-                        "本地保存的最近回复",
+                        "本地保存的最近回复".into(),
                         cx,
                     ),
                 ]),
             )
             .child(
-                v_flex()
+                card(cx)
                     .w_full()
                     .gap_4()
-                    .py_5()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().text_lg().font_medium().child("运行设置"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("运行设置"),
+                    )
                     .child(
                         h_flex()
                             .justify_between()
@@ -1107,51 +1163,58 @@ impl AppView {
                             .child(
                                 v_flex()
                                     .gap_1()
-                                    .child(div().font_medium().child("开机自启"))
+                                    .child(div().font_weight(FontWeight::MEDIUM).child("开机自启"))
                                     .child(
                                         div()
                                             .text_sm()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(theme.fg_muted)
                                             .child("系统登录后自动启动并运行评论检查"),
                                     ),
                             )
                             .child(
-                                Switch::new("dashboard-autostart")
-                                    .checked(self.autostart)
-                                    .on_click(cx.listener(|this, checked, window, cx| {
-                                        this.toggle_autostart(*checked, window, cx)
-                                    })),
+                                Switch::new("dashboard-autostart", self.autostart)
+                                    .name("开机自启")
+                                    .on_change({
+                                        let listener = cx.listener(|this, checked, window, cx| {
+                                            this.toggle_autostart(*checked, window, cx)
+                                        });
+                                        move |checked, window, cx| listener(&checked, window, cx)
+                                    }),
                             ),
                     ),
             )
             .when(!self.licensed, |view| {
                 view.child(
-                    v_flex()
+                    card(cx)
                         .w_full()
                         .gap_3()
-                        .py_5()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(div().text_lg().font_medium().child("激活 Plus"))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("激活 Plus"),
+                        )
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.fg_muted)
                                 .child("激活后可使用自动回复和自动点赞"),
                         )
                         .child(
                             h_flex()
                                 .max_w_128()
                                 .gap_3()
-                                .child(Input::new(&self.license_input).flex_1())
                                 .child(
-                                    Button::new("activate-license")
-                                        .primary()
-                                        .label("激活")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.activate_license(window, cx)
-                                        })),
-                                ),
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(Input::new(&self.license_input)),
+                                )
+                                .child(Button::new("activate-license", "激活").primary().on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.activate_license(window, cx)
+                                    }),
+                                )),
                         ),
                 )
             })
@@ -1159,58 +1222,78 @@ impl AppView {
     }
 
     fn render_login(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .w_full()
+        let colors = cx.theme().colors.clone();
+        let generating = self.qr_status == "正在生成二维码";
+        let has_image = self.qr_image.is_some();
+
+        card(cx)
+            .max_w(px(560.))
+            .mx_auto()
             .items_center()
             .gap_5()
-            .py_8()
+            .p_7()
             .child(
-                div()
-                    .size(px(264.))
+                h_flex()
+                    .size(px(256.))
+                    .rounded_xl()
                     .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
-                    .bg(theme.secondary)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if let Some(image) = self.qr_image.clone() {
-                        img(image).size(px(232.)).into_any_element()
+                    .border_color(colors.border)
+                    .bg(if has_image {
+                        colors.paper
                     } else {
-                        v_flex()
-                            .items_center()
-                            .gap_3()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(IconName::SquareTerminal).with_size(px(42.)))
-                            .child(div().text_sm().child("二维码将在此显示"))
-                            .into_any_element()
+                        colors.sunken
+                    })
+                    .justify_center()
+                    .child(
+                        Transition::new("qr-reveal", has_image)
+                            .children(self.qr_image.clone().map(|image| img(image).size(px(232.)))),
+                    )
+                    .when(!has_image, |frame| {
+                        frame.child(
+                            v_flex()
+                                .items_center()
+                                .gap_3()
+                                .text_color(colors.fg_muted)
+                                .child(
+                                    Icon::new(IconName::LogIn)
+                                        .color(colors.accent)
+                                        .size(IconSize::Lg),
+                                )
+                                .child(div().text_sm().child("二维码将在此显示")),
+                        )
                     }),
             )
-            .child(div().font_medium().child(self.qr_status.clone()))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("请使用哔哩哔哩客户端扫码并确认登录"),
+                    .text_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.qr_status.clone()),
             )
             .child(
-                Button::new("generate-qrcode")
-                    .primary()
-                    .icon(IconName::LoaderCircle)
-                    .label(if self.qr_image.is_some() {
+                Button::new(
+                    "generate-qrcode",
+                    if has_image {
                         "重新生成"
                     } else {
                         "生成二维码"
-                    })
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.start_qr_login(window, cx))),
+                    },
+                )
+                .primary()
+                .size(ControlSize::Lg)
+                .icon(if has_image {
+                    IconName::RefreshCw
+                } else {
+                    IconName::LogIn
+                })
+                .loading(generating)
+                .disabled(self.busy && !generating)
+                .on_click(cx.listener(|this, _, window, cx| this.start_qr_login(window, cx))),
             )
             .into_any_element()
     }
 
     fn render_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         v_flex()
             .w_full()
             .gap_4()
@@ -1226,7 +1309,7 @@ impl AppView {
                             .min_w_0()
                             .flex_1()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.fg_muted)
                             .child(format!("本机加密保存 {} 个账号", self.accounts.len())),
                     )
                     .child(
@@ -1235,30 +1318,27 @@ impl AppView {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("upload-cloud")
-                                    .outline()
+                                Button::new("upload-cloud", "上传云端")
+                                    .variant(ButtonVariant::Outline)
                                     .icon(IconName::ArrowUp)
-                                    .label("上传云端")
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.upload_cloud(window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("download-cloud")
-                                    .outline()
+                                Button::new("download-cloud", "下载云端")
+                                    .variant(ButtonVariant::Outline)
                                     .icon(IconName::ArrowDown)
-                                    .label("下载云端")
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.download_cloud(window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("refresh-accounts")
-                                    .outline()
-                                    .icon(IconName::LoaderCircle)
-                                    .label("刷新")
+                                Button::new("refresh-accounts", "刷新")
+                                    .variant(ButtonVariant::Outline)
+                                    .icon(IconName::RefreshCw)
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.refresh_accounts(window, cx)
@@ -1268,13 +1348,21 @@ impl AppView {
             )
             .when(self.accounts.is_empty(), |view| {
                 view.child(
-                    v_flex()
+                    card(cx)
                         .items_center()
                         .gap_3()
-                        .py_16()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::CircleUser).with_size(px(42.)))
-                        .child("暂无账号，请先前往扫码登录"),
+                        .py_12()
+                        .text_color(theme.fg_muted)
+                        .child(Icon::new(IconName::Users).size(IconSize::Lg))
+                        .child("本机还没有哔哩哔哩账号")
+                        .child(
+                            Button::new("empty-add-account", "扫码添加")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Login, window, cx);
+                                })),
+                        ),
                 )
             })
             .children(self.accounts.iter().enumerate().map(|(index, account)| {
@@ -1285,19 +1373,20 @@ impl AppView {
                     .min_w_0()
                     .gap_4()
                     .p_4()
+                    .bg(theme.surface)
                     .border_1()
                     .border_color(if account.active {
-                        theme.primary
+                        theme.accent.opacity(0.55)
                     } else {
                         theme.border
                     })
-                    .rounded(theme.radius)
+                    .rounded(cx.theme().radius(Radius::Lg))
                     .child(
                         div()
                             .size_10()
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(theme.secondary)
+                            .bg(theme.surface)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1318,27 +1407,18 @@ impl AppView {
                                         div()
                                             .min_w_0()
                                             .text_ellipsis()
-                                            .font_medium()
+                                            .font_weight(FontWeight::MEDIUM)
                                             .child(account.name.clone()),
                                     )
                                     .when(account.active, |row| {
-                                        row.child(
-                                            div()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(theme.primary.opacity(0.14))
-                                                .text_xs()
-                                                .text_color(theme.primary)
-                                                .child("当前"),
-                                        )
+                                        row.child(Badge::new("当前").tone(Tone::Success).dot())
                                     }),
                             )
                             .child(
                                 div()
                                     .min_w_0()
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .text_ellipsis()
                                     .child(format!(
                                         "UID {} · 添加于 {}",
@@ -1348,10 +1428,8 @@ impl AppView {
                     )
                     .when(!account.active, |row| {
                         row.child(
-                            Button::new(("activate-account", index))
-                                .outline()
-                                .flex_shrink_0()
-                                .label("设为当前")
+                            Button::new(("activate-account", index), "设为当前")
+                                .variant(ButtonVariant::Outline)
                                 .disabled(self.busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.activate_account(uid_activate.clone(), window, cx)
@@ -1359,10 +1437,8 @@ impl AppView {
                         )
                     })
                     .child(
-                        Button::new(("delete-account", index))
-                            .ghost()
-                            .flex_shrink_0()
-                            .icon(IconName::Close)
+                        IconButton::new(("delete-account", index), IconName::Trash2)
+                            .variant(ButtonVariant::Ghost)
                             .tooltip("删除账号")
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1379,23 +1455,23 @@ impl AppView {
             .flex_wrap()
             .gap_2()
             .child(
-                Button::new("policy-per-message")
-                    .label("每条消息")
+                Button::new("policy-per-message", "每条消息")
                     .when(policy == ReplyPolicy::PerMessage, |button| button.primary())
-                    .when(policy != ReplyPolicy::PerMessage, |button| button.outline())
+                    .when(policy != ReplyPolicy::PerMessage, |button| {
+                        button.variant(ButtonVariant::Outline)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.current_channel_mut().reply_policy = ReplyPolicy::PerMessage;
                         cx.notify();
                     })),
             )
             .child(
-                Button::new("policy-once-user")
-                    .label("每个用户一次")
+                Button::new("policy-once-user", "每个用户一次")
                     .when(policy == ReplyPolicy::OncePerUser, |button| {
                         button.primary()
                     })
                     .when(policy != ReplyPolicy::OncePerUser, |button| {
-                        button.outline()
+                        button.variant(ButtonVariant::Outline)
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.current_channel_mut().reply_policy = ReplyPolicy::OncePerUser;
@@ -1406,7 +1482,7 @@ impl AppView {
     }
 
     fn render_tracked_videos(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         v_flex()
             .w_full()
             .gap_4()
@@ -1426,20 +1502,18 @@ impl AppView {
                             .min_w_0()
                             .flex_1()
                             .gap_1()
-                            .child(div().font_medium().child("指定视频"))
+                            .child(div().font_weight(FontWeight::MEDIUM).child("指定视频"))
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .child("填写 BV 号后使用独立回复内容处理该视频评论"),
                             ),
                     )
                     .child(
-                        Button::new("add-tracked-video")
-                            .outline()
-                            .flex_shrink_0()
+                        Button::new("add-tracked-video", "添加视频")
+                            .variant(ButtonVariant::Outline)
                             .icon(IconName::Plus)
-                            .label("添加视频")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_tracked_video(window, cx)
                             })),
@@ -1452,135 +1526,226 @@ impl AppView {
                         .py_6()
                         .text_center()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.fg_muted)
                         .border_1()
                         .border_color(theme.border)
-                        .rounded(theme.radius)
+                        .rounded(cx.theme().radius(Radius::Lg))
                         .child("尚未添加指定视频"),
                 )
             })
-            .children(self.tracked_editors.iter().enumerate().map(|(index, editor)| {
-                let video = &self.settings.tracked_videos[index];
-                v_flex()
-                    .w_full()
-                    .gap_3()
-                    .py_4()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .child(div().font_medium().child(format!("视频 {}", index + 1)))
+            .children(
+                self.tracked_editors
+                    .iter()
+                    .enumerate()
+                    .map(|(index, editor)| {
+                        let video = &self.settings.tracked_videos[index];
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .py_4()
+                            .border_t_1()
+                            .border_color(theme.border)
                             .child(
                                 h_flex()
-                                    .gap_3()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
                                     .child(
-                                        Switch::new(("tracked-enabled", index))
-                                            .checked(video.reply.enabled)
-                                            .on_click(cx.listener(move |this, checked, _, cx| {
-                                                if let Some(video) = this.settings.tracked_videos.get_mut(index) {
-                                                    video.reply.enabled = *checked;
-                                                }
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(format!("视频 {}", index + 1)),
                                     )
                                     .child(
-                                        Button::new(("remove-tracked", index))
-                                            .ghost()
-                                            .icon(IconName::Close)
-                                            .tooltip("删除指定视频")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.remove_tracked_video(index, window, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_4()
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap_2()
-                                    .child(div().text_sm().font_medium().child("BV 号"))
-                                    .child(Input::new(&editor.bvid).w_full()),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap_2()
-                                    .child(div().text_sm().font_medium().child("回复策略"))
-                                    .child(
                                         h_flex()
-                                            .flex_wrap()
-                                            .gap_2()
+                                            .gap_3()
                                             .child(
-                                                Button::new(("tracked-policy-message", index))
-                                                    .label("每条消息")
-                                                    .when(video.reply.reply_policy == ReplyPolicy::PerMessage, |button| button.primary())
-                                                    .when(video.reply.reply_policy != ReplyPolicy::PerMessage, |button| button.outline())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(video) = this.settings.tracked_videos.get_mut(index) {
-                                                            video.reply.reply_policy = ReplyPolicy::PerMessage;
-                                                        }
-                                                        cx.notify();
-                                                    })),
+                                                Switch::new(
+                                                    ("tracked-enabled", index),
+                                                    video.reply.enabled,
+                                                )
+                                                .name("启用视频单独回复")
+                                                .on_change({
+                                                    let listener =
+                                                        cx.listener(move |this, checked, _, cx| {
+                                                            if let Some(video) = this
+                                                                .settings
+                                                                .tracked_videos
+                                                                .get_mut(index)
+                                                            {
+                                                                video.reply.enabled = *checked;
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    move |checked, window, cx| {
+                                                        listener(&checked, window, cx)
+                                                    }
+                                                }),
                                             )
                                             .child(
-                                                Button::new(("tracked-policy-user", index))
-                                                    .label("每用户一次")
-                                                    .when(video.reply.reply_policy == ReplyPolicy::OncePerUser, |button| button.primary())
-                                                    .when(video.reply.reply_policy != ReplyPolicy::OncePerUser, |button| button.outline())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(video) = this.settings.tracked_videos.get_mut(index) {
-                                                            video.reply.reply_policy = ReplyPolicy::OncePerUser;
-                                                        }
-                                                        cx.notify();
-                                                    })),
+                                                IconButton::new(
+                                                    ("remove-tracked", index),
+                                                    IconName::Trash2,
+                                                )
+                                                .variant(ButtonVariant::Ghost)
+                                                .tooltip("删除指定视频")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.remove_tracked_video(index, window, cx)
+                                                    },
+                                                )),
                                             ),
                                     ),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(div().text_sm().font_medium().child("独立回复内容"))
-                            .child(Textarea::new(&editor.message).h(px(96.)).w_full()),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("自动点赞该视频评论"),
                             )
                             .child(
-                                Switch::new(("tracked-like", index))
-                                    .checked(video.like_comments)
-                                    .on_click(cx.listener(move |this, checked, _, cx| {
-                                        if let Some(video) = this.settings.tracked_videos.get_mut(index) {
-                                            video.like_comments = *checked;
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-            }))
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .gap_4()
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child("BV 号"),
+                                            )
+                                            .child(Input::new(&editor.bvid)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child("回复策略"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .flex_wrap()
+                                                    .gap_2()
+                                                    .child(
+                                                        Button::new(
+                                                            ("tracked-policy-message", index),
+                                                            "每条消息",
+                                                        )
+                                                        .when(
+                                                            video.reply.reply_policy
+                                                                == ReplyPolicy::PerMessage,
+                                                            |button| button.primary(),
+                                                        )
+                                                        .when(
+                                                            video.reply.reply_policy
+                                                                != ReplyPolicy::PerMessage,
+                                                            |button| {
+                                                                button
+                                                                    .variant(ButtonVariant::Outline)
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(video) = this
+                                                                    .settings
+                                                                    .tracked_videos
+                                                                    .get_mut(index)
+                                                                {
+                                                                    video.reply.reply_policy =
+                                                                        ReplyPolicy::PerMessage;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        Button::new(
+                                                            ("tracked-policy-user", index),
+                                                            "每用户一次",
+                                                        )
+                                                        .when(
+                                                            video.reply.reply_policy
+                                                                == ReplyPolicy::OncePerUser,
+                                                            |button| button.primary(),
+                                                        )
+                                                        .when(
+                                                            video.reply.reply_policy
+                                                                != ReplyPolicy::OncePerUser,
+                                                            |button| {
+                                                                button
+                                                                    .variant(ButtonVariant::Outline)
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(video) = this
+                                                                    .settings
+                                                                    .tracked_videos
+                                                                    .get_mut(index)
+                                                                {
+                                                                    video.reply.reply_policy =
+                                                                        ReplyPolicy::OncePerUser;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("独立回复内容"),
+                                    )
+                                    .child(Input::new(&editor.message)),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.fg_muted)
+                                            .child("自动点赞该视频评论"),
+                                    )
+                                    .child(
+                                        Switch::new(("tracked-like", index), video.like_comments)
+                                            .name("自动点赞该视频评论")
+                                            .on_change({
+                                                let listener =
+                                                    cx.listener(move |this, checked, _, cx| {
+                                                        if let Some(video) = this
+                                                            .settings
+                                                            .tracked_videos
+                                                            .get_mut(index)
+                                                        {
+                                                            video.like_comments = *checked;
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                move |checked, window, cx| {
+                                                    listener(&checked, window, cx)
+                                                }
+                                            }),
+                                    ),
+                            )
+                    }),
+            )
             .into_any_element()
     }
 
     fn render_auto_reply(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         let source = self.current_source();
         let channel = self.settings.channel(source);
         let history = recent_reply_history(&self.settings.history, source);
@@ -1601,21 +1766,28 @@ impl AppView {
                             .min_w_0()
                             .flex_1()
                             .gap_1()
-                            .child(div().font_medium().child("自动回复总开关"))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("自动回复总开关"),
+                            )
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .child("关闭后暂停回复，评论点赞仍按各渠道设置执行"),
                             ),
                     )
                     .child(
-                        Switch::new("auto-reply-master")
-                            .checked(self.settings.enabled)
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.settings.enabled = *checked;
-                                cx.notify();
-                            })),
+                        Switch::new("auto-reply-master", self.settings.enabled)
+                            .name("自动回复总开关")
+                            .on_change({
+                                let listener = cx.listener(|this, checked, _, cx| {
+                                    this.settings.enabled = *checked;
+                                    cx.notify();
+                                });
+                                move |checked, window, cx| listener(&checked, window, cx)
+                            }),
                     ),
             )
             .child(
@@ -1631,41 +1803,45 @@ impl AppView {
                             .min_w_0()
                             .flex_1()
                             .gap_1()
-                            .child(div().font_medium().child("检查间隔"))
+                            .child(div().font_weight(FontWeight::MEDIUM).child("检查间隔"))
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .child("范围 1 至 3600 秒；新评论由秒级快速检查实时回复"),
                             ),
                     )
                     .child(
-                        NumberInput::new(&self.interval_input)
+                        div()
                             .w(px(160.))
-                            .flex_shrink_0(),
+                            .flex_shrink_0()
+                            .child(Input::new(&self.interval_input).suffix("秒")),
                     ),
             )
             .child(
-                TabBar::new("reply-channel-tabs")
-                    .w_full()
-                    .segmented()
-                    .selected_index(self.active_channel)
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        this.active_channel = *index;
-                        cx.notify();
-                    }))
-                    .child(Tab::new().label("视频评论"))
-                    .child(Tab::new().label("动态评论"))
-                    .child(Tab::new().label("私信"))
-                    .child(Tab::new().label("关注")),
+                Tabs::new(
+                    "reply-channel-tabs",
+                    [
+                        Choice::new("0", "视频评论").icon(IconName::Video),
+                        Choice::new("1", "动态评论").icon(IconName::MessageSquare),
+                        Choice::new("2", "私信").icon(IconName::Inbox),
+                        Choice::new("3", "关注").icon(IconName::Users),
+                    ],
+                    self.active_channel.to_string(),
+                )
+                .on_change(cx.listener(
+                    |this, value: &gpui::SharedString, _, cx| {
+                        if let Ok(index) = value.parse::<usize>() {
+                            this.active_channel = index;
+                            cx.notify();
+                        }
+                    },
+                )),
             )
             .child(
-                v_flex()
+                card(cx)
                     .w_full()
                     .gap_4()
-                    .py_5()
-                    .border_y_1()
-                    .border_color(theme.border)
                     .child(
                         h_flex()
                             .w_full()
@@ -1680,23 +1856,26 @@ impl AppView {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .font_medium()
+                                            .font_weight(FontWeight::MEDIUM)
                                             .child(format!("{}自动回复", source.display_name())),
                                     )
                                     .child(
                                         div()
                                             .text_sm()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(theme.fg_muted)
                                             .child("该渠道可独立启用并配置内容"),
                                     ),
                             )
                             .child(
-                                Switch::new("active-channel-enabled")
-                                    .checked(channel.enabled)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.current_channel_mut().enabled = *checked;
-                                        cx.notify();
-                                    })),
+                                Switch::new("active-channel-enabled", channel.enabled)
+                                    .name("启用当前渠道自动回复")
+                                    .on_change({
+                                        let listener = cx.listener(|this, checked, _, cx| {
+                                            this.current_channel_mut().enabled = *checked;
+                                            cx.notify();
+                                        });
+                                        move |checked, window, cx| listener(&checked, window, cx)
+                                    }),
                             ),
                     )
                     .when_some(self.current_like_comments(), |section, like_comments| {
@@ -1712,43 +1891,59 @@ impl AppView {
                                         .min_w_0()
                                         .flex_1()
                                         .gap_1()
-                                        .child(div().text_sm().font_medium().child("自动点赞评论"))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child("自动点赞评论"),
+                                        )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(theme.muted_foreground)
+                                                .text_color(theme.fg_muted)
                                                 .child("点赞可独立于自动回复运行"),
                                         ),
                                 )
                                 .child(
-                                    Switch::new("active-channel-like")
-                                        .checked(like_comments)
-                                        .on_click(cx.listener(|this, checked, _, cx| {
-                                            this.set_current_like_comments(*checked);
-                                            cx.notify();
-                                        })),
+                                    Switch::new("active-channel-like", like_comments)
+                                        .name("自动点赞评论")
+                                        .on_change({
+                                            let listener = cx.listener(|this, checked, _, cx| {
+                                                this.set_current_like_comments(*checked);
+                                                cx.notify();
+                                            });
+                                            move |checked, window, cx| {
+                                                listener(&checked, window, cx)
+                                            }
+                                        }),
                                 ),
                         )
                     })
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(div().text_sm().font_medium().child("回复策略"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("回复策略"),
+                            )
                             .child(self.render_reply_policy(cx)),
                     )
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(div().text_sm().font_medium().child("固定回复内容"))
                             .child(
-                                Textarea::new(&self.channel_messages[self.active_channel])
-                                    .h(px(116.))
-                                    .w_full(),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("固定回复内容"),
                             )
+                            .child(Input::new(&self.channel_messages[self.active_channel]))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .child("支持 {用户名}、{时间}"),
                             ),
                     )
@@ -1762,10 +1957,9 @@ impl AppView {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        Button::new("save-auto-reply")
+                        Button::new("save-auto-reply", "保存设置")
                             .primary()
                             .icon(IconName::Check)
-                            .label("保存设置")
                             .disabled(self.busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_settings(window, cx)),
@@ -1775,29 +1969,30 @@ impl AppView {
                         matches!(source, MsgSource::Comment | MsgSource::Dynamic),
                         |row| {
                             row.child(
-                                Button::new("manual-auto-reply")
-                                    .outline()
-                                    .icon(IconName::Play)
-                                    .label(if source == MsgSource::Dynamic {
+                                Button::new(
+                                    "manual-auto-reply",
+                                    if source == MsgSource::Dynamic {
                                         "立即处理动态评论"
                                     } else {
                                         "立即处理视频评论"
-                                    })
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                    },
+                                )
+                                .variant(ButtonVariant::Outline)
+                                .icon(IconName::Play)
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.manual_reply(window, cx)
-                                    })),
+                                    }),
+                                ),
                             )
                         },
                     ),
             )
             .child(
-                v_flex()
+                card(cx)
                     .w_full()
                     .gap_3()
-                    .pt_5()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .child(
                         h_flex()
                             .min_w_0()
@@ -1808,13 +2003,13 @@ impl AppView {
                                 div()
                                     .min_w_0()
                                     .text_ellipsis()
-                                    .font_medium()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(format!("{}回复记录", source.display_name())),
                             )
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.fg_muted)
                                     .child(history.len().to_string()),
                             ),
                     )
@@ -1824,7 +2019,7 @@ impl AppView {
                                 .py_8()
                                 .text_center()
                                 .text_sm()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.fg_muted)
                                 .child("暂无回复记录"),
                         )
                     })
@@ -1837,11 +2032,16 @@ impl AppView {
                             .child(
                                 h_flex()
                                     .justify_between()
-                                    .child(div().text_sm().font_medium().child(item.user.clone()))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(item.user.clone()),
+                                    )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(theme.fg_muted)
                                             .flex_shrink_0()
                                             .child(item.time.clone()),
                                     ),
@@ -1853,23 +2053,29 @@ impl AppView {
     }
 
     fn render_sponsor(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors.clone();
         let image = Arc::new(Image::from_bytes(
             ImageFormat::Png,
             include_bytes!("../../../docs/sponsor-qr.png").to_vec(),
         ));
-        v_flex()
-            .w_full()
+        card(cx)
+            .max_w(px(560.))
+            .mx_auto()
             .items_center()
             .gap_5()
-            .py_8()
-            .child(div().text_xl().font_medium().child("支持 BiliAssist"))
+            .p_7()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("支持 BiliAssist"),
+            )
             .child(
                 div()
                     .max_w_128()
                     .text_center()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.fg_muted)
                     .child("赞助将用于接口兼容、稳定性维护和多平台原生版本构建"),
             )
             .child(
@@ -1878,14 +2084,13 @@ impl AppView {
                     .p_3()
                     .border_1()
                     .border_color(theme.border)
-                    .rounded(theme.radius)
+                    .rounded(cx.theme().radius(Radius::Lg))
                     .child(img(image).size_full()),
             )
             .child(
-                Button::new("open-project")
-                    .outline()
-                    .icon(IconName::Github)
-                    .label("查看项目")
+                Button::new("open-project", "查看项目")
+                    .variant(ButtonVariant::Outline)
+                    .icon(IconName::Code)
                     .on_click(|_, _, cx| {
                         cx.open_url("https://github.com/YMRwithNoworry/biliassist")
                     }),
@@ -1912,39 +2117,78 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        if self.auth.is_none() {
-            return self.render_auth(cx);
-        }
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let duration = motion::duration(motion::BASE, cx);
+        let progress =
+            motion::since_change(&"page-entrance".into(), self.page, duration, window, cx)
+                .map(motion::ease_out_cubic)
+                .unwrap_or(1.);
 
-        h_flex()
-            .track_focus(&self.focus_handle)
+        let content = if self.auth.is_none() {
+            h_flex()
+                .size_full()
+                .justify_center()
+                .p_7()
+                .bg(linear_gradient(
+                    155.,
+                    linear_color_stop(colors.overlay, 0.),
+                    linear_color_stop(colors.sunken, 1.),
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(920.))
+                        .opacity(progress)
+                        .child(self.render_auth(cx)),
+                )
+        } else {
+            h_flex()
+                .size_full()
+                .items_stretch()
+                .child(self.render_sidebar(cx))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .child(self.render_header(cx))
+                        .child(
+                            ScrollArea::new("main-content")
+                                .vertical()
+                                .shadows()
+                                .track_scroll(&self.page_scroll)
+                                .flex_1()
+                                .min_h_0()
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .max_w(px(1120.))
+                                        .mx_auto()
+                                        .p_7()
+                                        .child(self.render_notice())
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .opacity(progress)
+                                                .pt(if self.notice.is_some() {
+                                                    px(16.)
+                                                } else {
+                                                    px(0.)
+                                                } + px(7. * (1. - progress)))
+                                                .child(self.render_page(cx)),
+                                        ),
+                                ),
+                        ),
+                )
+        };
+
+        FocusScope::new(&self.focus_handle)
+            .root()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(self.render_sidebar(cx))
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .h_full()
-                    .flex_1()
-                    .child(self.render_header(cx))
-                    .child(
-                        v_flex()
-                            .id("main-content")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .p_7()
-                            .gap_5()
-                            .when_some(self.render_notice(cx), |content, notice| {
-                                content.child(notice)
-                            })
-                            .child(self.render_page(cx)),
-                    ),
-            )
-            .into_any_element()
+            .bg(colors.bg)
+            .text_color(colors.fg)
+            .font_family(cx.theme().font_family.clone())
+            .child(content)
     }
 }
 

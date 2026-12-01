@@ -2,7 +2,7 @@
 
 ## 已完成
 
-- [x] 使用 GPUI 和 gpui-kit（gpui-component 组件库）重写原生桌面界面
+- [x] 将 GPUI 原生桌面界面迁移至 Ely GPUI Components，更新布局、主题和动效
 - [x] 移除 Vue、Vite、Tauri 和 WebView 运行时
 - [x] Supabase 邮箱密码与邮件验证码认证
 - [x] B站二维码登录和多账号加密管理
@@ -20,7 +20,7 @@
 ## 技术栈
 
 - Rust 2021
-- GPUI (gpui-pre) / gpui-kit 0.6.4（gpui-component）
+- GPUI（`gpui-pre` 0.3.10）与 Ely GPUI Components（`ely-core` 0.2.0）
 - Tokio / reqwest
 - Serde
 - AES-256-GCM

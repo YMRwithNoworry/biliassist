@@ -1,6 +1,6 @@
 # BiliAssist
 
-BiliAssist 是使用 Rust、GPUI 和 [gpui-kit](https://github.com/longbridge/gpui-kit)（内含 gpui-component 组件库）构建的 B站账号管理与自动回复原生桌面应用。界面直接由 GPU 渲染，不依赖浏览器 WebView、Vue 或 Tauri。
+BiliAssist 是使用 Rust 和 GPUI 构建的 B站账号管理与自动回复原生桌面应用。控件、主题、图标和动效由 [Ely GPUI Components](https://github.com/ELY-Open-Source/Ely-GPUI-Components) 提供。
 
 ## 功能
 
@@ -17,7 +17,7 @@ BiliAssist 是使用 Rust、GPUI 和 [gpui-kit](https://github.com/longbridge/gp
 
 ## 技术栈
 
-- 原生界面：GPUI + gpui-kit（gpui-component 组件库）
+- 原生界面：GPUI + Ely GPUI Components（`ely-core`）
 - 异步运行时：Tokio
 - 网络：reqwest
 - 本地存储：AES-256-GCM

@@ -50,6 +50,11 @@ jobs:
           CURRENT_VERSION=$(jq -r '.version' package.json)
           NEW_VERSION="$CURRENT_VERSION"
           TAG_NAME="v${NEW_VERSION}"
+          ELY_CORE_VERSION=$(sed -n 's/^ely-core = { version = "=\([^"]*\)".*/\1/p' src-tauri/Cargo.toml)
+          test -n "$ELY_CORE_VERSION"
+          cargo metadata --locked --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 > /dev/null
+          cargo tree --locked --manifest-path src-tauri/Cargo.toml --package ely-core --depth 0 \
+            | grep -Fxq "ely-core v${ELY_CORE_VERSION}"
 
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.event.inputs.version_bump }}" == "current" ]]; then
             git fetch origin "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
@@ -89,6 +94,9 @@ jobs:
             sed -i '/^name = "bilibili-account-manager"$/ { n; s/^version = ".*"$/version = "'"$NEW_VERSION"'"/; }' src-tauri/Cargo.lock
             sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"${NEW_VERSION}\"/" src-tauri/Cargo.toml
 
+            cargo metadata --locked --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 > /dev/null
+            cargo tree --locked --manifest-path src-tauri/Cargo.toml --package ely-core --depth 0 \
+              | grep -Fxq "ely-core v${ELY_CORE_VERSION}"
             git diff --check
             git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock
             git commit -m "chore(release): 发布 v${NEW_VERSION} [skip ci]"
@@ -96,13 +104,6 @@ jobs:
             git tag -a "$TAG_NAME" -m "BiliAssist $TAG_NAME"
             git push origin "$TAG_NAME"
           fi
-
-          cargo metadata --locked --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 > /dev/null
-          GPUI_KIT_VERSION=$(sed -n 's/^gpui-kit = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml)
-          test -n "$GPUI_KIT_VERSION"
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --package gpui-kit --depth 0 \
-            | grep -Fxq "gpui-kit v${GPUI_KIT_VERSION}"
-          git diff --check
 
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
@@ -187,15 +188,6 @@ jobs:
             libxkbcommon-x11-dev \
             libzstd-dev \
             vulkan-validationlayers
-
-      - name: 验证 GPUI Kit 锁定版本
-        shell: bash
-        run: |
-          set -euo pipefail
-          GPUI_KIT_VERSION=$(sed -n 's/^gpui-kit = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml)
-          test -n "$GPUI_KIT_VERSION"
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --package gpui-kit --depth 0 \
-            | grep -Fxq "gpui-kit v${GPUI_KIT_VERSION}"
 
       - name: 构建原生应用
         shell: bash
