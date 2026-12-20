@@ -2,7 +2,7 @@ use super::models::{AutoReplySettings, MsgSource, ReplyHistory};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{watch, Mutex, RwLock};
 
 const REPLIED_SET_FILE: &str = "replied_set.json";
 const REPLIED_SET_MAX: usize = 10000;
@@ -11,6 +11,7 @@ const LIKED_SET_FILE: &str = "liked_set.json";
 /// \u{81ea}\u{52a8}\u{56de}\u{590d}\u{72b6}\u{6001}\u{7ba1}\u{7406}\u{5668}
 pub struct AutoReplyState {
     settings: Arc<RwLock<AutoReplySettings>>,
+    history_changed: watch::Sender<()>,
     replied_set: Arc<RwLock<HashSet<String>>>,
     reply_claims: Arc<Mutex<HashSet<String>>>,
     liked_set: Arc<RwLock<HashSet<String>>>,
@@ -36,6 +37,7 @@ impl AutoReplyState {
 
         Ok(Self {
             settings: Arc::new(RwLock::new(AutoReplySettings::default())),
+            history_changed: watch::Sender::new(()),
             replied_set: Arc::new(RwLock::new(HashSet::new())),
             reply_claims: Arc::new(Mutex::new(HashSet::new())),
             liked_set: Arc::new(RwLock::new(HashSet::new())),
@@ -117,6 +119,36 @@ impl AutoReplyState {
     /// \u{83b7}\u{53d6}\u{8bbe}\u{7f6e}\u{526f}\u{672c}
     pub async fn get_settings(&self) -> AutoReplySettings {
         self.settings.read().await.clone()
+    }
+
+    pub(crate) fn subscribe_to_history(&self) -> watch::Receiver<()> {
+        self.history_changed.subscribe()
+    }
+
+    pub(crate) async fn reply_history(&self) -> Vec<ReplyHistory> {
+        self.settings.read().await.history.clone()
+    }
+
+    pub(super) async fn restore_settings(&self, restored: AutoReplySettings) -> Result<(), String> {
+        self.update_settings(|settings| {
+            let history_changed = settings.history != restored.history;
+            *settings = restored;
+            if history_changed {
+                self.history_changed.send_replace(());
+            }
+        })
+        .await
+    }
+
+    pub(crate) async fn save_preferences(
+        &self,
+        mut preferences: AutoReplySettings,
+    ) -> Result<(), String> {
+        self.update_settings(|settings| {
+            preferences.history = std::mem::take(&mut settings.history);
+            *settings = preferences;
+        })
+        .await
     }
 
     // ============================================================
@@ -247,6 +279,7 @@ impl AutoReplyState {
             if settings.history.len() > 100 {
                 settings.history.truncate(100);
             }
+            self.history_changed.send_replace(());
         })
         .await
         .ok();
@@ -395,6 +428,38 @@ pub fn get_global_state() -> &'static Arc<AutoReplyState> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn saving_preferences_keeps_replies_added_after_opening_the_editor() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("biliassist-history-{suffix}"));
+        let state = AutoReplyState::new_for_test(data_dir.clone()).unwrap();
+        let mut changes = state.subscribe_to_history();
+        let mut draft = state.get_settings().await;
+        draft.enabled = true;
+
+        state
+            .add_history("示例用户".into(), "示例回复".into(), MsgSource::Comment)
+            .await;
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+
+        state.save_preferences(draft).await.unwrap();
+        assert!(state.get_settings().await.enabled);
+        assert_eq!(state.reply_history().await.len(), 1);
+        assert!(!changes.has_changed().unwrap());
+
+        state
+            .restore_settings(AutoReplySettings::default())
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(state.reply_history().await.is_empty());
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
 
     #[tokio::test]
     async fn reply_claims_are_exclusive_and_released() {

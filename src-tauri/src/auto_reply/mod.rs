@@ -286,9 +286,7 @@ pub async fn get_settings() -> Result<AutoReplySettings, String> {
 }
 
 pub async fn save_settings(new_settings: AutoReplySettings) -> Result<(), String> {
-    let state = get_global_state();
-    state.update_settings(|s| *s = new_settings).await?;
-    Ok(())
+    get_global_state().restore_settings(new_settings).await
 }
 
 pub async fn test_reply() -> Result<String, String> {
